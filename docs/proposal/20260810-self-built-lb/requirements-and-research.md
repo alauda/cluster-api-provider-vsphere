@@ -135,7 +135,7 @@ DCS provider MR 47 已完整落地本模型，可直接复用的工程结论：
 - alive minfo 的最小输入是 `vip` / `vrid` / `apiserverPort` / `httpPort` / `httpsPort` / `extraPorts` / `interface`；**不写 `masterIPs`**，backend 由 alive valuesTemplate 从 workload control-plane Node `InternalIP` 生成。
 - 版本解析优先级：provider 启动参数 → `ModulePlugin.status.targetClusterVersions[ClusterModule.spec.version]` → `ModulePlugin.status.latestVersion`，再校验 `ModuleConfig/alive-<version>.status.readyForDeploy`。
 - readiness 分层：minfo `status.version` 追平 → minfo phase Running → workload AppRelease `Sync` + `Health` → 每个 control-plane 节点上 `kube-system` `app=alive` pod Ready → 连续 5 次 `https://<vip>:<port>/version` probe。
-- 落地过程中补的两个坑：alive AppRelease 需要 `global.controlPlaneNodeIdentity`，control-plane 身份变化（节点替换）时要 patch 触发重装；minfo status 有滞后，需要先比对 `status.version` 再判 phase。
+- 落地过程中补的两个坑：alive AppRelease 需要 `global.controlPlaneNodeIdentity`，control-plane 身份变化（节点替换）时要 patch 触发重装（ACP-59137 起改由 kubeadm alive rollout gate 写到 ModuleInfo，provider 不再 patch AppRelease）；minfo status 有滞后，需要先比对 `status.version` 再判 phase。
 - kube-proxy IPVS 模式下必须 `ipvs.strictARP=true` 且 `excludeCIDRs` 含 `<vip>/32`，改的是 `kube-system/kube-proxy` ConfigMap 的 `config.conf`，改完等待 DaemonSet 滚动完成。
 
 CAPV 侧不能照搬的部分：
