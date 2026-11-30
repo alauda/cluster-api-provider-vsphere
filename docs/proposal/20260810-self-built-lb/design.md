@@ -441,7 +441,9 @@ minfo Running 和 AppRelease Ready 只能证明部署完成，不能证明四层
 
 ### 5.6 control-plane 身份变化
 
-alive AppRelease 的 `global.controlPlaneNodeIdentity` 用于在 control-plane 集合变化（节点替换、扩缩容）时触发 alive 重装。alive pod 未在全部 control-plane 节点 Ready 时，provider 按 `<name>/<uid>/<providerID>` 排序拼接生成身份串并 patch 到 workload AppRelease 的 values，然后继续等待。这是 DCS 落地时补的行为，vSphere 沿用。
+control-plane 集合变化（节点替换、扩缩容）时让新节点装上 alive，由 cluster-api-provider-kubeadm 的 alive rollout gate 负责：它按 `ha-load-balancer-type=Alive` 选中本 provider 打过标签的集群，把 `global.controlPlaneNodeIdentity` 写进 alive ModuleInfo 的 `valuesOverride` 触发重装，并用旧 Machine 的 pre-drain hook 挡住删除，直到剩余节点都有 Ready 的 alive、VIP 已交接。alive pod 未在全部 control-plane 节点 Ready 时，provider 只等待。
+
+早先 provider 会自己把身份串 patch 到 workload AppRelease（DCS 落地时补的行为，vSphere 沿用）。这样做有两个问题：AppRelease 由 cluster-transformer 按 ModuleInfo 整体渲染，provider 写进去的值下一轮就被覆盖；它也挡不住 KCP 删掉最后一台持有 VIP 的旧节点，额外触发的升级还可能在 gate 交接 VIP 中途重装 alive。ACP-59137 起去掉。
 
 ## 6. 存量与升级行为
 
@@ -541,7 +543,7 @@ provider 升级后，不带 `controlPlaneLoadBalancer` 的集群继续使用原�
 | bootstrap VIP 脚本失败 | VIP 不可达。 | `runcmd` 前插条目 `exit 1` 阻断 kubeadm，失败在 Machine / cloud-init 日志可见。 |
 | 首台节点在 alive Ready 前重启 | VIP 不重建，集群失去 apiserver 入口且无法自愈。 | 不在支持范围（非目标）；窗口内重启属运维异常，人工重新 `systemctl start` 恢复。 |
 | 节点原地重启 | 若 unit 能开机自启会与 keepalived 争抢同一地址。 | unit 无 `[Install]` 段，systemd 结构上无法开机拉起；TC-04 验证。 |
-| control-plane 节点替换 | backend 需要更新。 | alive valuesTemplate 重新生成 `masterIPs`；provider patch `global.controlPlaneNodeIdentity` 触发重装。 |
+| control-plane 节点替换 | backend 需要更新。 | alive valuesTemplate 重新生成 `masterIPs`；kubeadm alive rollout gate 在 ModuleInfo 上更新 `global.controlPlaneNodeIdentity` 触发重装，并在新节点 alive Ready、VIP 交接前挡住旧 Machine 删除（见 5.6）。 |
 | workload API 在删除时不可访问 | 无法通过通用链路卸载 AppRelease。 | 不因此阻塞删除；workload cluster 随 VM 消失。 |
 | 字段已写入后再 patch LB 字段 | endpoint、证书、bootstrap 和 alive runtime 会不一致。 | webhook 一律拒绝，无放行入口；写错只能重建 cluster。 |
 | 创建时 `interface` 留空、自动探测选错网卡 | VIP 落在非预期接口。 | 不能靠 patch 纠正（字段已冻结）；多网卡环境要求创建时显式填写 `interface`。 |
@@ -557,7 +559,7 @@ provider 升级后，不带 `controlPlaneLoadBalancer` 的集群继续使用原�
 6. `VMContext` 新增 `SelfBuiltLB` 字段，`vmReconciler` 解析填充。
 7. `reconcileBootstrapUserData()` 增加 bootstrap VIP 合并分支，只对 `kubeadm init` control-plane 节点生效。
 8. 新增 `controllers/vspherecluster_selfbuiltlb.go`：VIP 冲突校验、kube-proxy IPVS 配置、前置对象校验、版本解析、minfo create。
-9. 补 readiness：minfo version、AppRelease Sync+Health、control-plane alive pod、连续 VIP probe、`controlPlaneNodeIdentity` patch。
+9. 补 readiness：minfo version、AppRelease Sync+Health、control-plane alive pod、连续 VIP probe（节点变化后的重装由 kubeadm alive rollout gate 负责，见 5.6）。
 10. `reconcileNormal` 接入 `ensureSelfBuiltLB` 并设置 condition。
 11. 新增启动参数 `--plugin-alive-version` 与 chart value。
 12. 补单元测试与 envtest：bootstrap VIP cloud-config、minfo create/platform lifecycle、readiness gate、kube-proxy、webhook、创建后冻结规则（含拒绝写入空字段）。

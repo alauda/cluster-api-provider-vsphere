@@ -340,13 +340,13 @@ spec:
 1. 删除一个非 VIP 持有的 control-plane Machine，触发替换。
 2. 观察新 VM 是否注入 bootstrap VIP（不应注入，它不是 init 节点）。
 3. 观察新节点是否通过 VIP 完成 join。
-4. 观察 alive AppRelease 的 `global.controlPlaneNodeIdentity` 是否被 patch、alive pod 是否在新节点上 Ready。
+4. 观察旧 Machine 上的 `pre-drain.delete.hook.machine.cluster.x-k8s.io/alive-rollout-gate`、alive ModuleInfo `valuesOverride` 里的 `global.controlPlaneNodeIdentity` 是否更新、alive pod 是否在新节点上 Ready。
 5. 检查 IPVS backend 列表是否更新为新的 Node `InternalIP`。
 6. 重复一次，这次删除当前持有 VIP 的 control-plane。
 
 **预期**：
 - 新 control-plane 不注入 bootstrap VIP，通过 VIP 正常 join。
-- `controlPlaneNodeIdentity` 变化触发 alive 重装，新节点上 alive pod Ready。
+- kubeadm alive rollout gate 更新 `controlPlaneNodeIdentity` 触发 alive 重装，新节点上 alive pod Ready 之前旧 Machine 不进入 drain；provider 不写 workload AppRelease。
 - backend 列表收敛到当前 3 个 control-plane。
 - 删除 VIP 持有者时 VIP 漂移到其它节点，API 中断时间在 keepalived 切换预期内，`SelfBuiltLoadBalancerReady` 短暂 False 后恢复 True。
 

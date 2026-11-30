@@ -22,7 +22,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -319,11 +318,13 @@ func (r *clusterReconciler) ensureSelfBuiltLB(ctx context.Context, clusterCtx *c
 		return reconcile.Result{}, err
 	}
 	if !podsReady {
-		// A control plane node set that changed under alive (replacement, scale)
-		// needs the AppRelease re-rendered; the identity string is what triggers it.
-		if err := ensureControlPlaneNodeIdentity(ctx, clientset, dc, appRelease); err != nil {
-			return reconcile.Result{}, err
-		}
+		// Only wait here. Getting alive onto a control plane that joined later
+		// (replacement, scale) is the kubeadm alive rollout gate's job: it records
+		// the node identity on the ModuleInfo and holds the old Machine's pre-drain
+		// hook until every remaining node runs alive. Writing the identity into the
+		// AppRelease from here gave it a second owner -- cluster-transformer
+		// replaces the rendered spec on its next pass -- and an out-of-band upgrade
+		// could reinstall alive in the middle of the gate's VIP handoff (ACP-59137).
 		return r.selfBuiltLBRequeue(vsphereCluster, message)
 	}
 
@@ -907,47 +908,6 @@ func podReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
-}
-
-// ensureControlPlaneNodeIdentity keeps global.controlPlaneNodeIdentity on the alive
-// AppRelease in step with the current control plane node set. alive has to be
-// reinstalled when the set changes (node replacement, scale), and the identity
-// string is what makes the AppRelease change at all.
-func ensureControlPlaneNodeIdentity(ctx context.Context, clientset kubernetes.Interface, dc dynamic.Interface, appRelease *unstructured.Unstructured) error {
-	nodes, err := clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{
-		LabelSelector: labels.SelectorFromSet(map[string]string{
-			"node-role.kubernetes.io/control-plane": "",
-		}).String(),
-	})
-	if err != nil {
-		return pkgerrors.Wrap(err, "failed to list control plane Nodes")
-	}
-
-	identities := make([]string, 0, len(nodes.Items))
-	for i := range nodes.Items {
-		node := &nodes.Items[i]
-		identities = append(identities, fmt.Sprintf("%s/%s/%s", node.Name, node.UID, node.Spec.ProviderID))
-	}
-	sort.Strings(identities)
-	identity := strings.Join(identities, ",")
-
-	current, _, err := unstructured.NestedString(appRelease.Object, "spec", "values", "global", "controlPlaneNodeIdentity")
-	if err != nil {
-		return pkgerrors.Wrap(err, "failed to read the alive AppRelease controlPlaneNodeIdentity")
-	}
-	if current == identity {
-		return nil
-	}
-
-	patched := appRelease.DeepCopy()
-	if err := unstructured.SetNestedField(patched.Object, identity, "spec", "values", "global", "controlPlaneNodeIdentity"); err != nil {
-		return err
-	}
-	if _, err := dc.Resource(appReleaseGVR).Namespace(patched.GetNamespace()).Update(ctx, patched, metav1.UpdateOptions{}); err != nil {
-		return pkgerrors.Wrap(err, "failed to update the alive AppRelease controlPlaneNodeIdentity")
-	}
-	ctrl.LoggerFrom(ctx).Info("Updated alive AppRelease control plane node identity")
-	return nil
 }
 
 // probeVIP checks the apiserver end to end through the VIP.
